@@ -214,6 +214,11 @@ object SocketTransfer:
         for (name, bx, ax) <- Seq(("train", bTr.map(_._1), aTr.map(_._1)),
             ("train+pool", bTr.map(_._1) ++ bPool.map(_._1), aTr.map(_._1) ++ aPool.map(_._1))) do
           val s = Ridge(bx, ax, l)
+          // label-free: how well the socket predicts A's states for the pool's questions (unlabelled)
+          val err = bPool.zip(aPool).map { case ((xb, _), (xa, _)) =>
+            val p = s(xb); var e = 0.0; var i = 0; while i < p.length do { e += (p(i) - xa(i)) * (p(i) - xa(i)); i += 1 }
+            e / xa.map(v => v * v).sum }.sum / bPool.size
+          println(f"socket $name λ$l%.0f: relative error on the pool ${err}%.3f")
           show(f"align $name λ$l%.0f", score(x => core.read(s(x)), bEval, eps))
           show(f"warm $name λ$l%.0f", score(Core(bTr, Some((core, s.matrix))).read, bEval, eps))
       return
