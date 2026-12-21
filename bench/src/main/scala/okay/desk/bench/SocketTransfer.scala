@@ -181,10 +181,16 @@ object SocketTransfer:
     val repoA = env("E1_A", "mlx-community/Qwen3-0.6B-4bit"); val repoB = env("E1_B", "mlx-community/Qwen3-1.7B-4bit")
     val la = env("E1_LA", "16").toInt; val lb = env("E1_LB", "16").toInt
     val eps = env("E1_EPS", "0.05").toDouble
-    val train = Pairs.many(42, env("E1_TRAIN", "1200").toInt); val test = Pairs.many(43, env("E1_TEST", "600").toInt)
+    val train = Pairs.many(42, env("E1_TRAIN", "1200").toInt)
+    // E1_NATURAL: the teacher's natural pairs (calib/pairs.jsonl: four languages, never trained) as the test
+    val natural = sys.env.get("E1_NATURAL")
+    val test = natural.fold(Pairs.many(43, env("E1_TEST", "600").toInt))(p =>
+      // shuffled once: the file is grouped by seed, and the calibration takes the first half
+      scala.util.Random(11).shuffle(TeacherBench.load(java.nio.file.Path.of(p)).map(TeacherBench.pair)))
+    val testKey = if natural.isDefined then "natural" else "test"
     println(s"E1 core and socket: A=$repoA@$la B=$repoB@$lb; ${train.size} train, ${test.size} test pairs; eps $eps")
-    val aTrain = states(repoA, la, train, "train"); val aTest = states(repoA, la, test, "test")
-    val bTrain = states(repoB, lb, train, "train"); val bTest = states(repoB, lb, test, "test")
+    val aTrain = states(repoA, la, train, "train"); val aTest = states(repoA, la, test, testKey)
+    val bTrain = states(repoB, lb, train, "train"); val bTest = states(repoB, lb, test, testKey)
     require(aTrain.map(_._2) == bTrain.map(_._2) && aTest.map(_._2) == bTest.map(_._2),
       "the hosts read different pairs")
     val za = Z(aTrain.map(_._1)); val zb = Z(bTrain.map(_._1))
@@ -196,6 +202,21 @@ object SocketTransfer:
     val core = Core(aTr)
     show("A on A (core)", score(core.read, aTe, eps))
     show("B direct all", score(Core(bTr).read, bTe, eps))
+    // E1_POOL: the test's first half is a pool of UNLABELLED questions of the test's own distribution, the second half
+    // is read; the socket is fitted on the training questions alone, or with the pool too, at each λ of E1_LAMBDAS
+    if sys.env.contains("E1_POOL") then
+      val half = bTe.size / 2
+      val (aPool, aEval) = aTe.splitAt(half); val (bPool, bEval) = bTe.splitAt(half)
+      println(s"pool ${bPool.size} unlabelled, read ${bEval.size}")
+      show("A on A (core)", score(core.read, aEval, eps))
+      show("B direct all", score(Core(bTr).read, bEval, eps))
+      for l <- env("E1_LAMBDAS", "1,10,100,1000").split(",").map(_.toDouble) do
+        for (name, bx, ax) <- Seq(("train", bTr.map(_._1), aTr.map(_._1)),
+            ("train+pool", bTr.map(_._1) ++ bPool.map(_._1), aTr.map(_._1) ++ aPool.map(_._1))) do
+          val s = Ridge(bx, ax, l)
+          show(f"align $name λ$l%.0f", score(x => core.read(s(x)), bEval, eps))
+          show(f"warm $name λ$l%.0f", score(Core(bTr, Some((core, s.matrix))).read, bEval, eps))
+      return
     val lambda = env("E1_LAMBDA", "1.0").toDouble
     val alignAll = Ridge(bTr.map(_._1), aTr.map(_._1), lambda)
     show("B align all", score(x => core.read(alignAll(x)), bTe, eps))
