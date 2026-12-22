@@ -177,6 +177,18 @@ object SocketTransfer:
     println(f"$name%-14s whole ${s.whole}%5.1f%%  $parts  | calibrated: right ${s.right}%4d  asked ${s.asked}%4d  " +
       f"wrong ${s.wrong}%3d (${s.wrong * 100.0 / math.max(1, s.right + s.wrong)}%4.1f%% of answered, of $n)")
 
+  /** the teacher's pairs over the tables they were written for (`TEACH_DOMAINS` as when they were made): a pair whose
+   * program names a table that is not there stops the run — a prompt over other tables would measure nothing */
+  def taught(path: String): Vector[Pairs.Pair] =
+    TeacherBench.load(java.nio.file.Path.of(path)).map { t =>
+      val tables = Teacher.point(t.seed)._1
+      val named = slots(t.program).map(_.table).filter(n => n != "-" && n != "edges")
+      require(named.forall(tables.contains),
+        s"seed ${t.seed}: the program reads ${named.mkString}, the tables are ${tables.keys.mkString(", ")}" +
+          " (set TEACH_DOMAINS=1 as the pairs were made?)")
+      Pairs.Pair(tables, t.question, t.program)
+    }
+
   def main(args: Array[String]): Unit =
     val repoA = env("E1_A", "mlx-community/Qwen3-0.6B-4bit"); val repoB = env("E1_B", "mlx-community/Qwen3-1.7B-4bit")
     val la = env("E1_LA", "16").toInt; val lb = env("E1_LB", "16").toInt
@@ -184,13 +196,13 @@ object SocketTransfer:
     // E1_TRAIN_NATURAL: the teacher's natural pairs (data-teacher/pairs.jsonl, seeds apart from the test's) as the training
     val trainNatural = sys.env.get("E1_TRAIN_NATURAL")
     val train = trainNatural.fold(Pairs.many(42, env("E1_TRAIN", "1200").toInt))(p =>
-      scala.util.Random(12).shuffle(TeacherBench.load(java.nio.file.Path.of(p)).map(TeacherBench.pair)))
+      scala.util.Random(12).shuffle(taught(p)))
     val trainKey = if trainNatural.isDefined then "teacher" else "train"
     // E1_NATURAL: the teacher's natural pairs (calib/pairs.jsonl: four languages, never trained) as the test
     val natural = sys.env.get("E1_NATURAL")
     val test = natural.fold(Pairs.many(43, env("E1_TEST", "600").toInt))(p =>
       // shuffled once: the file is grouped by seed, and the calibration takes the first half
-      scala.util.Random(11).shuffle(TeacherBench.load(java.nio.file.Path.of(p)).map(TeacherBench.pair)))
+      scala.util.Random(11).shuffle(taught(p)))
     val testKey = if natural.isDefined then "natural" else "test"
     println(s"E1 core and socket: A=$repoA@$la B=$repoB@$lb; ${train.size} train, ${test.size} test pairs; eps $eps")
     val aTrain = states(repoA, la, train, trainKey); val aTest = states(repoA, la, test, testKey)
