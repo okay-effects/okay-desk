@@ -181,7 +181,11 @@ object SocketTransfer:
     val repoA = env("E1_A", "mlx-community/Qwen3-0.6B-4bit"); val repoB = env("E1_B", "mlx-community/Qwen3-1.7B-4bit")
     val la = env("E1_LA", "16").toInt; val lb = env("E1_LB", "16").toInt
     val eps = env("E1_EPS", "0.05").toDouble
-    val train = Pairs.many(42, env("E1_TRAIN", "1200").toInt)
+    // E1_TRAIN_NATURAL: the teacher's natural pairs (data-teacher/pairs.jsonl, seeds apart from the test's) as the training
+    val trainNatural = sys.env.get("E1_TRAIN_NATURAL")
+    val train = trainNatural.fold(Pairs.many(42, env("E1_TRAIN", "1200").toInt))(p =>
+      scala.util.Random(12).shuffle(TeacherBench.load(java.nio.file.Path.of(p)).map(TeacherBench.pair)))
+    val trainKey = if trainNatural.isDefined then "teacher" else "train"
     // E1_NATURAL: the teacher's natural pairs (calib/pairs.jsonl: four languages, never trained) as the test
     val natural = sys.env.get("E1_NATURAL")
     val test = natural.fold(Pairs.many(43, env("E1_TEST", "600").toInt))(p =>
@@ -189,8 +193,8 @@ object SocketTransfer:
       scala.util.Random(11).shuffle(TeacherBench.load(java.nio.file.Path.of(p)).map(TeacherBench.pair)))
     val testKey = if natural.isDefined then "natural" else "test"
     println(s"E1 core and socket: A=$repoA@$la B=$repoB@$lb; ${train.size} train, ${test.size} test pairs; eps $eps")
-    val aTrain = states(repoA, la, train, "train"); val aTest = states(repoA, la, test, testKey)
-    val bTrain = states(repoB, lb, train, "train"); val bTest = states(repoB, lb, test, testKey)
+    val aTrain = states(repoA, la, train, trainKey); val aTest = states(repoA, la, test, testKey)
+    val bTrain = states(repoB, lb, train, trainKey); val bTest = states(repoB, lb, test, testKey)
     require(aTrain.map(_._2) == bTrain.map(_._2) && aTest.map(_._2) == bTest.map(_._2),
       "the hosts read different pairs")
     val za = Z(aTrain.map(_._1)); val zb = Z(bTrain.map(_._1))
